@@ -17,14 +17,14 @@ from infra.orm.FuncionarioModel import FuncionarioDB
 from infra.orm.ClienteModel import ClienteDB
 from infra.database import get_async_db
 from infra.dependencies import require_group, get_current_active_user
-from infra.rate_limit import limiter
+from infra.rate_limit import limiter, get_rate_limit
 from services.AuditoriaService import AuditoriaService
 
 router = APIRouter()
 
 # busca comanda conforme id informado
 @router.get("/comanda/{id}", response_model=ComandaResponse, tags=["Comanda"], summary="Buscar comanda por ID - protegida por JWT")
-@limiter.limit("moderate")
+@limiter.limit(get_rate_limit("moderate"))
 async def get_comanda(id: int, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth = Depends(get_current_active_user)):
     try:
         # busca a comanda, funcionário e cliente com joins
@@ -68,7 +68,7 @@ async def get_comanda(id: int, request: Request, db: AsyncSession = Depends(get_
     
 # Lista todas as comandas com paginação e filtro opcional por status {0 - aberta, 1 - fechada, 2 - cancelada}
 @router.get("/comanda/", response_model=List[ComandaResponse], tags=["Comanda"], summary="Listar todas as comandas - opção de filtro e paginação - protegida por JWT")
-@limiter.limit("moderate")
+@limiter.limit(get_rate_limit("moderate"))
 async def get_comandas(
     request: Request,
     skip: int = Query(0, ge=0, description="Número de registros para pular"), # ge = maior ou igual
@@ -146,7 +146,7 @@ async def get_comandas(
 
 # nova comanda
 @router.post("/comanda/", response_model=ComandaResponse, status_code=status.HTTP_201_CREATED, tags=["Comanda"], summary="Criar nova comanda - protegida por JWT")
-@limiter.limit("restrictive")
+@limiter.limit(get_rate_limit("restrictive"))
 async def create_comanda(comanda_data: ComandaCreate, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth = Depends(get_current_active_user)):
     try:
         # Verificar se o funcionário existe
@@ -156,11 +156,12 @@ async def create_comanda(comanda_data: ComandaCreate, request: Request, db: Asyn
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,detail="Funcionário não encontrado")
         
         # Verificar se o cliente existe (se informado)
+        cliente = None
         if comanda_data.cliente_id:
             result = await db.execute(select(ClienteDB).where(ClienteDB.id == comanda_data.cliente_id))
             cliente = result.scalar_one_or_none()
 
-        if not cliente:
+        if comanda_data.cliente_id and not cliente:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,detail="Cliente não encontrado")
         
         # validar se o status é válido, na criação só pode ser 0 (aberta)
@@ -191,7 +192,7 @@ async def create_comanda(comanda_data: ComandaCreate, request: Request, db: Asyn
         await db.commit()
         await db.refresh(new_comanda)
         # Registrar auditoria de criação
-        AuditoriaService.registrar_acao(db=db, funcionario_id=current_user.id, acao="CREATE", recurso="COMANDA", recurso_id=new_comanda.id, dados_novos=new_comanda, request=request)
+        await AuditoriaService.registrar_acao_async(db=db, funcionario_id=current_user.id, acao="CREATE", recurso="COMANDA", recurso_id=new_comanda.id, dados_novos=new_comanda, request=request)
         return new_comanda
     
     except HTTPException:
@@ -203,7 +204,7 @@ async def create_comanda(comanda_data: ComandaCreate, request: Request, db: Asyn
 
 # atualizar comanda
 @router.put("/comanda/{id}", response_model=ComandaResponse, tags=["Comanda"], summary="Atualizar comanda - protegida por JWT e grupo 1")
-@limiter.limit("restrictive")
+@limiter.limit(get_rate_limit("restrictive"))
 async def update_comanda(id: int, comanda_data: ComandaUpdate, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth = Depends(require_group([1]))):
     try:
         result = await db.execute(select(ComandaDB).where(ComandaDB.id == id))
@@ -242,7 +243,7 @@ async def update_comanda(id: int, comanda_data: ComandaUpdate, request: Request,
         await db.refresh(comanda)
 
         # Registrar auditoria de atualização
-        AuditoriaService.registrar_acao(db=db, funcionario_id=current_user.id, acao="UPDATE", recurso="COMANDA", recurso_id=comanda.id,
+        await AuditoriaService.registrar_acao_async(db=db, funcionario_id=current_user.id, acao="UPDATE", recurso="COMANDA", recurso_id=comanda.id,
             dados_antigos=dados_antigos_obj, dados_novos=comanda, request=request
         )
 
@@ -257,7 +258,7 @@ async def update_comanda(id: int, comanda_data: ComandaUpdate, request: Request,
 
 # exclui comanda
 @router.delete("/comanda/{id}", status_code=status.HTTP_204_NO_CONTENT, tags=["Comanda"], summary="Remover comanda - protegida por JWT e grupo 1")
-@limiter.limit("critical")
+@limiter.limit(get_rate_limit("critical"))
 async def delete_comanda(id: int, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth = Depends(require_group([1]))):
     try:
         # Buscar a comanda
@@ -281,10 +282,12 @@ async def delete_comanda(id: int, request: Request, db: AsyncSession = Depends(g
 
 
         # Registrar auditoria de exclusão
-        AuditoriaService.registrar_acao(db=db, funcionario_id=current_user.id, acao="DELETE", recurso="COMANDA", recurso_id=id,
+        await AuditoriaService.registrar_acao_async(db=db, funcionario_id=current_user.id, acao="DELETE", recurso="COMANDA", recurso_id=id,
             dados_antigos=comanda,
             request=request
         )
+        
+        return None
 
     except HTTPException:
         raise
@@ -295,7 +298,7 @@ async def delete_comanda(id: int, request: Request, db: AsyncSession = Depends(g
 
 # cancelar comanda
 @router.put("/comanda/{id}/cancelar", response_model=ComandaResponse, tags=["Comanda"], summary="Cancelar comanda - protegida por JWT e grupo 1")
-@limiter.limit("critical")
+@limiter.limit(get_rate_limit("critical"))
 async def cancelar_comanda(
 id: int,
 request: Request,
@@ -326,7 +329,7 @@ current_user: FuncionarioAuth = Depends(require_group([1]))
         await db.refresh(comanda)
 
         # Registrar auditoria de cancelamento
-        AuditoriaService.registrar_acao(db=db, funcionario_id=current_user.id, acao="CANCEL", recurso="comanda", recurso_id=comanda.id, dados_antigos=dados_antigos, request=request)
+        await AuditoriaService.registrar_acao_async(db=db, funcionario_id=current_user.id, acao="CANCEL", recurso="comanda", recurso_id=comanda.id, dados_antigos=dados_antigos, request=request)
         # Buscar dados relacionados para response
         query = select(ComandaDB, FuncionarioDB, ClienteDB
         ).outerjoin(FuncionarioDB, FuncionarioDB.id == ComandaDB.funcionario_id
@@ -355,7 +358,7 @@ current_user: FuncionarioAuth = Depends(require_group([1]))
 # comanda produtos
 # cadastra produto na comanda
 @router.post("/comanda/{comanda_id}/produto", response_model=ComandaProdutosResponse, status_code=status.HTTP_201_CREATED, tags=["Comanda"], summary="Adicionar produto à comanda - protegida por JWT")
-@limiter.limit("restrictive")
+@limiter.limit(get_rate_limit("restrictive"))
 async def add_produto_to_comanda(comanda_id: int, produto_data: ComandaProdutosCreate, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth =
 Depends(get_current_active_user)):
     try:
@@ -394,7 +397,7 @@ Depends(get_current_active_user)):
         await db.refresh(new_comanda_produto)
 
         # Registrar auditoria de adição de produto
-        AuditoriaService.registrar_acao(db=db, funcionario_id=current_user.id, acao="CREATE", recurso="COMANDA_PRODUTO", recurso_id=new_comanda_produto.id, dados_novos=new_comanda_produto,
+        await AuditoriaService.registrar_acao_async(db=db, funcionario_id=current_user.id, acao="CREATE", recurso="COMANDA_PRODUTO", recurso_id=new_comanda_produto.id, dados_novos=new_comanda_produto,
         request=request)
         return new_comanda_produto
     
@@ -406,7 +409,7 @@ Depends(get_current_active_user)):
 
 # listrar produtos de uma comanda
 @router.get("/comanda/{id}/produtos", response_model=List[ComandaProdutosResponse], tags=["Comanda"], summary="Listar produtos de uma comanda - protegida por JWT")
-@limiter.limit("moderate")
+@limiter.limit(get_rate_limit("moderate"))
 async def get_comanda_produtos(id: int, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth = Depends(get_current_active_user)):
     try:
         # Verificar se a comanda existe
@@ -462,7 +465,7 @@ async def get_comanda_produtos(id: int, request: Request, db: AsyncSession = Dep
     
 # atualizar produto de uma comanda
 @router.put("/comanda/produto/{id}", response_model=ComandaProdutosResponse, tags=["Comanda"], summary="Atualizar produto na comanda - quantidade e/ou valor - protegida por JWT e grupo 1")
-@limiter.limit("restrictive")
+@limiter.limit(get_rate_limit("restrictive"))
 async def update_comanda_produto(id: int, produto_data: ComandaProdutosUpdate, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth =
 Depends(require_group([1]))):
     try:
@@ -496,7 +499,7 @@ Depends(require_group([1]))):
         await db.commit()
         await db.refresh(comanda_produto)
         # Registrar auditoria de atualização
-        AuditoriaService.registrar_acao(db=db, funcionario_id=current_user.id, acao="UPDATE", recurso="COMANDA_PRODUTO", recurso_id=comanda_produto.id, dados_antigos=dados_antigos_obj,
+        await AuditoriaService.registrar_acao_async(db=db, funcionario_id=current_user.id, acao="UPDATE", recurso="COMANDA_PRODUTO", recurso_id=comanda_produto.id, dados_antigos=dados_antigos_obj,
         dados_novos=comanda_produto, request=request)
         return comanda_produto
     
@@ -509,7 +512,7 @@ Depends(require_group([1]))):
 
 # deletar produto da comanda
 @router.delete("/comanda/produto/{id}", status_code=status.HTTP_204_NO_CONTENT, tags=["Comanda"], summary="Remover produto da comanda - protegida por JWT e grupo 1")
-@limiter.limit("critical")
+@limiter.limit(get_rate_limit("critical"))
 async def remove_produto_from_comanda(id: int, request: Request, db: AsyncSession = Depends(get_async_db), current_user: FuncionarioAuth = Depends(require_group([1]))):
     try:
         # verificar se o produto da comanda existe
@@ -521,7 +524,7 @@ async def remove_produto_from_comanda(id: int, request: Request, db: AsyncSessio
         await db.delete(comanda_produto)
         await db.commit()
         # Registrar auditoria de exclusão
-        AuditoriaService.registrar_acao(db=db, funcionario_id=current_user.id, acao="DELETE", recurso="COMANDA_PRODUTO", recurso_id=id, dados_antigos=comanda_produto, request=request)
+        await AuditoriaService.registrar_acao_async(db=db, funcionario_id=current_user.id, acao="DELETE", recurso="COMANDA_PRODUTO", recurso_id=id, dados_antigos=comanda_produto, request=request)
     
         return None
     

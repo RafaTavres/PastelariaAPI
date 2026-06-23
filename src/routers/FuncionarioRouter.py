@@ -22,6 +22,46 @@ from infra.database import get_async_db
 
 router = APIRouter()
 
+def aplicar_filtros_funcionario(
+    query,
+    id: Optional[int] = None,
+    nome: Optional[str] = None,
+    matricula: Optional[str] = None,
+    cpf: Optional[str] = None,
+    grupo: Optional[str] = None,
+    telefone: Optional[str] = None
+):
+    if id is not None:
+        query = query.filter(FuncionarioDB.id == id)
+    if nome:
+        query = query.filter(FuncionarioDB.nome.ilike(f"%{nome}%"))
+    if matricula:
+        query = query.filter(FuncionarioDB.matricula.ilike(f"%{matricula}%"))
+    if cpf:
+        query = query.filter(FuncionarioDB.cpf.ilike(f"%{cpf}%"))
+    if grupo:
+        try:
+            grupos = [int(item.strip()) for item in grupo.split(",") if item.strip()]
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="grupo deve conter apenas números separados por vírgula"
+            )
+
+        grupos_invalidos = [item for item in grupos if item not in [1, 2, 3]]
+        if grupos_invalidos:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Grupo inválido. Apenas grupos 1 (Admin), 2 (Atendimento Balcão) ou 3 (Atendimento Caixa) são permitidos."
+            )
+
+        if grupos:
+            query = query.filter(FuncionarioDB.grupo.in_(grupos))
+    if telefone:
+        query = query.filter(FuncionarioDB.telefone.ilike(f"%{telefone}%"))
+
+    return query
+
 # Criar as rotas/endpoints: GET, POST, PUT, DELETE
 @router.get("/funcionario/", response_model=List[FuncionarioResponse], tags=["Funcionário"], status_code=status.HTTP_200_OK)
 @limiter.limit(get_rate_limit("moderate"))
@@ -40,9 +80,20 @@ async def get_funcionario(
 ):
     """Retorna todos os funcionários"""
     try:
-        result = await db.execute(select(FuncionarioDB))
+        query = aplicar_filtros_funcionario(
+            select(FuncionarioDB),
+            id=id,
+            nome=nome,
+            matricula=matricula,
+            cpf=cpf,
+            grupo=grupo,
+            telefone=telefone
+        )
+        result = await db.execute(query.offset(skip).limit(limit))
         funcionarios = result.scalars().all()
         return funcionarios
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -104,7 +155,7 @@ async def post_funcionario(
         await db.commit()
         await db.refresh(novo_funcionario)
 
-        AuditoriaService.registrar_acao(
+        await AuditoriaService.registrar_acao_async(
             db=db,
             funcionario_id=current_user.id,
             acao="CREATE",
@@ -170,7 +221,7 @@ async def put_funcionario(
         await db.commit()
         await db.refresh(funcionario)
 
-        AuditoriaService.registrar_acao(
+        await AuditoriaService.registrar_acao_async(
             db=db,
             funcionario_id=current_user.id,
             acao="UPDATE",
@@ -211,7 +262,7 @@ async def delete_funcionario(
         await db.delete(funcionario)
         await db.commit()
 
-        AuditoriaService.registrar_acao(
+        await AuditoriaService.registrar_acao_async(
             db=db,
             funcionario_id=current_user.id,
             acao="DELETE",
