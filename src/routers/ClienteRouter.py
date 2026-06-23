@@ -1,10 +1,10 @@
 #Rafael dos Santos Tavares
 
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
 from services.AuditoriaService import AuditoriaService
 from infra.rate_limit import limiter, get_rate_limit
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 from domain.schemas.AuthSchema import FuncionarioAuth
 from domain.schemas.ClienteSchema  import (
     ClienteCreate,
@@ -16,17 +16,47 @@ from infra.orm.ClienteModel import ClienteDB
 from infra.database import get_db
 router = APIRouter()
 
+def aplicar_filtros_cliente(
+        query,
+        id: Optional[int] = None,
+        nome: Optional[str] = None,
+        cpf: Optional[str] = None,
+        telefone: Optional[str] = None
+    ):
+    if id is not None:
+        query = query.filter(ClienteDB.id == id)
+    if nome:
+        query = query.filter(ClienteDB.nome.ilike(f"%{nome}%"))
+    if cpf:
+        query = query.filter(ClienteDB.cpf.ilike(f"%{cpf}%"))
+    if telefone:
+        query = query.filter(ClienteDB.telefone.ilike(f"%{telefone}%"))
+
+    return query
+
 # Criar as rotas/endpoints: GET, POST, PUT, DELETE
 @router.get("/cliente/",  response_model=List[ClienteResponse], tags=["Cliente"], status_code=status.HTTP_200_OK)
 @limiter.limit(get_rate_limit("moderate"))
-async def get_cliente(
+async def get_clientes(
         request: Request,
+        skip: int = Query(0, ge=0, description="Número de registros para pular"),
+        id: Optional[int] = Query(None, description="Filtrar por ID"),
+        nome: Optional[str] = Query(None, description="Filtrar por nome"),
+        cpf: Optional[str] = Query(None, description="Filtrar por CPF"),
+        telefone: Optional[str] = Query(None, description="Filtrar por telefone"),
         db: Session = Depends(get_db),
         current_user: FuncionarioAuth = Depends(get_current_active_user)
     ):
     """Retorna todos os clientes"""
     try:
-        clientes = db.query(ClienteDB).all()
+        query = aplicar_filtros_cliente(
+            db.query(ClienteDB),
+            id=id,
+            nome=nome,
+            cpf=cpf,
+            telefone=telefone
+        )
+        clientes = query.offset(skip).all()
         return clientes
     except Exception as e:
         raise HTTPException(

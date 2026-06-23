@@ -10,3 +10,5 @@ pyvenv.cfg
 .vscode
 comandas_db.db
 src/.env
+cert/*
+.env

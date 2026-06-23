@@ -1,10 +1,10 @@
 #Rafael dos Santos Tavares
 
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
 from services.AuditoriaService import AuditoriaService
 from infra.rate_limit import limiter, get_rate_limit
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 from domain.schemas.AuthSchema import FuncionarioAuth
 from domain.schemas.ProdutoSchema import (
     ProdutoCreate, 
@@ -17,17 +17,65 @@ from infra.orm.ProdutoModel import ProdutoDB
 from infra.database import get_db
 router = APIRouter()
 
+def aplicar_filtros_produto(
+        query,
+        id: Optional[int] = None,
+        nome: Optional[str] = None,
+        descricao: Optional[str] = None,
+        valor: Optional[float] = None,
+        valor_min: Optional[float] = None,
+        valor_max: Optional[float] = None
+    ):
+    if valor_min is not None and valor_max is not None and valor_min > valor_max:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="valor_min não pode ser maior que valor_max"
+        )
+
+    if id is not None:
+        query = query.filter(ProdutoDB.id == id)
+    if nome:
+        query = query.filter(ProdutoDB.nome.ilike(f"%{nome}%"))
+    if descricao:
+        query = query.filter(ProdutoDB.descricao.ilike(f"%{descricao}%"))
+    if valor is not None:
+        query = query.filter(ProdutoDB.valor_unitario == valor)
+    if valor_min is not None:
+        query = query.filter(ProdutoDB.valor_unitario >= valor_min)
+    if valor_max is not None:
+        query = query.filter(ProdutoDB.valor_unitario <= valor_max)
+
+    return query
+
 # Criar as rotas/endpoints: GET, POST, PUT, DELETE
 @router.get("/produtos-publica/", response_model=List[ProdutoPublicResponse], tags=["Produto"], status_code=status.HTTP_200_OK)
 @limiter.limit(get_rate_limit("moderate"))
-async def get_produto(
+async def get_produto_publico(
         request: Request,
+        skip: int = Query(0, ge=0, description="Número de registros para pular"),
+        id: Optional[int] = Query(None, description="Filtrar por ID"),
+        nome: Optional[str] = Query(None, description="Filtrar por nome"),
+        descricao: Optional[str] = Query(None, description="Filtrar por descrição"),
+        valor: Optional[float] = Query(None, description="Filtrar por valor exato"),
+        valor_min: Optional[float] = Query(None, description="Filtrar por valor mínimo, maior ou igual"),
+        valor_max: Optional[float] = Query(None, description="Filtrar por valor máximo, menor ou igual"),
         db: Session = Depends(get_db)
     ):
     """Retorna todos os produtos"""
     try:
-        produtos = db.query(ProdutoDB).all()
+        query = aplicar_filtros_produto(
+            db.query(ProdutoDB),
+            id=id,
+            nome=nome,
+            descricao=descricao,
+            valor=valor,
+            valor_min=valor_min,
+            valor_max=valor_max
+        )
+        produtos = query.offset(skip).all()
         return produtos
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -36,15 +84,33 @@ async def get_produto(
     
 @router.get("/produto/", response_model=List[ProdutoResponse], tags=["Produto"], status_code=status.HTTP_200_OK)
 @limiter.limit(get_rate_limit("moderate"))
-async def get_produto(
+async def get_produtos(
         request: Request,
+        skip: int = Query(0, ge=0, description="Número de registros para pular"),
+        id: Optional[int] = Query(None, description="Filtrar por ID"),
+        nome: Optional[str] = Query(None, description="Filtrar por nome"),
+        descricao: Optional[str] = Query(None, description="Filtrar por descrição"),
+        valor: Optional[float] = Query(None, description="Filtrar por valor exato"),
+        valor_min: Optional[float] = Query(None, description="Filtrar por valor mínimo, maior ou igual"),
+        valor_max: Optional[float] = Query(None, description="Filtrar por valor máximo, menor ou igual"),
         db: Session = Depends(get_db),
         current_user: FuncionarioAuth = Depends(get_current_active_user)
     ):
     """Retorna todos os produtos"""
     try:
-        produtos = db.query(ProdutoDB).all()
+        query = aplicar_filtros_produto(
+            db.query(ProdutoDB),
+            id=id,
+            nome=nome,
+            descricao=descricao,
+            valor=valor,
+            valor_min=valor_min,
+            valor_max=valor_max
+        )
+        produtos = query.offset(skip).all()
         return produtos
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

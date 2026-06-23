@@ -11,6 +11,7 @@ from routers import ClienteRouter
 from routers import ProdutoRouter
 from routers import AuthRouter
 from routers import ComandaRouter
+from routers import CaixaRouter
 from routers import AuditoriaRouter
 from routers import HealthRouter
 # lifespan - ciclo de vida da aplicação
@@ -58,6 +59,7 @@ app.include_router(AuthRouter.router)
 app.include_router(AuditoriaRouter.router)
 app.include_router(HealthRouter.router)
 app.include_router(ComandaRouter.router)
+app.include_router(CaixaRouter.router)
 app.include_router(FuncionarioRouter.router)
 app.include_router(ClienteRouter.router)
 app.include_router(ProdutoRouter.router)
